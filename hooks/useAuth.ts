@@ -12,7 +12,6 @@ export function useAuth() {
       profile: null,
       loading: false,
       profileLoading: false,
-      signUp: async () => ({ success: false, error: "Not authenticated" }),
       signIn: async () => Promise.resolve(null),
       signOut: async () => {},
       refreshProfile: async () => {},

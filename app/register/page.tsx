@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabasePublic } from "@/lib/supabasePublic";
+import { uploadProfileImage } from "@/lib/profile-image";
 import { useAuth } from "@/hooks/useAuth";
 import { Eye, EyeOff, Loader2, User, Phone, Mail, Lock, MapPin, Calendar, FileText, CheckCircle, ArrowLeft } from "lucide-react";
 
@@ -69,12 +70,12 @@ async function checkAvailability(input: {
 export default function RegisterPage() {
   const router = useRouter();
   const [searchRedirectTo, setSearchRedirectTo] = useState("");
-  const { signUp, session } = useAuth();
+  const { session } = useAuth();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [emailSent, setEmailSent] = useState(false);
+  const [phonePendingNote, setPhonePendingNote] = useState(false);
 
   // Form
   const [fullName, setFullName] = useState("");
@@ -101,9 +102,12 @@ export default function RegisterPage() {
   const emailCheckSeq = useRef(0);
   const phoneCheckSeq = useRef(0);
 
-  // Redirect if already logged in
+  // Redirect if already logged in — kecuali baru saja berhasil signup di
+  // halaman ini (biar user sempat lihat layar sukses sebelum lanjut).
+  const justSignedUp = useRef(false);
+
   useEffect(() => {
-    if (session) {
+    if (session && !justSignedUp.current) {
       router.replace(searchRedirectTo ? decodeURIComponent(searchRedirectTo) : "/account");
     }
   }, [session, router, searchRedirectTo]);
@@ -277,46 +281,55 @@ export default function RegisterPage() {
 
     setLoading(true);
 
-    const signUpResult = await signUp({
-      email: email.trim().toLowerCase(),
-      password,
-      full_name: fullName.trim(),
-      phone: phone.trim().replace(/[\s-]/g, ""),
-      address: address.trim(),
-      birth_date: birthDate || null,
-      gender: (gender || null) as "male" | "female" | "other" | null,
-      privacy_accepted: agreePolicy,
-      avatar: avatarFile,
+    // 1) Buat akun via server (service role, tanpa email verifikasi)
+    const res = await fetch("/api/auth/signup", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        full_name: fullName.trim(),
+        phone: phone.trim().replace(/[\s-]/g, ""),
+        email: email.trim().toLowerCase(),
+        password,
+        address: address.trim(),
+        birth_date: birthDate || null,
+        gender: (gender || null) as "male" | "female" | "other" | null,
+        privacy_accepted: agreePolicy,
+      }),
     });
 
-    if (signUpResult.error) {
-      if (signUpResult.error.includes("already registered")) {
-        setErrors({ email: "Email ini sudah terdaftar. Silakan gunakan email lain." });
-      } else if (signUpResult.error.includes("Invalid email")) {
-        setErrors({ email: "Format email tidak valid" });
-      } else {
-        setErrors({ _general: signUpResult.error });
-      }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErrors({ _general: body.error || "Gagal mendaftar. Silakan coba lagi." });
       setLoading(false);
       return;
     }
 
-    setSuccess(true);
-    setEmailSent(true);
-    setLoading(false);
-  }
+    // 2) Login otomatis agar customer langsung masuk (tanpa nunggu email).
+    await supabasePublic.auth
+      .signInWithPassword({ email: email.trim().toLowerCase(), password })
+      .then(({ error }) => {
+        if (error) console.warn("[register] auto-signin failed:", error.message);
+      });
 
-  async function resendVerification() {
-    const { error } = await supabasePublic.auth.resend({
-      type: "signup",
-      email: email.trim().toLowerCase(),
-    });
-
-    if (error) {
-      setErrors({ _general: "Gagal mengirim ulang email verifikasi." });
-    } else {
-      setErrors({ _general: null as any });
+    // 3) Upload foto profil (best-effort — akun sudah jadi, jangan gagalkan).
+    let phonePending = Boolean(body.phonePending);
+    if (avatarFile && body.userId) {
+      const uploaded = await uploadProfileImage(body.userId, avatarFile);
+      if (uploaded.success && uploaded.url) {
+        const { error } = await supabasePublic
+          .from("profiles")
+          .update({ profile_image_url: uploaded.url })
+          .eq("id", body.userId);
+        if (error) console.warn("[register] avatar save failed:", error.message);
+      } else if (uploaded.error) {
+        console.warn("[register] avatar upload failed:", uploaded.error);
+      }
     }
+    if (phonePending) setPhonePendingNote(true);
+
+    justSignedUp.current = true;
+    setSuccess(true);
+    setLoading(false);
   }
 
   // Shared input styles
@@ -361,41 +374,36 @@ export default function RegisterPage() {
               Pendaftaran Berhasil!
             </h1>
             <p className="mt-3 text-[14px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              Kami sudah mengirim email verifikasi ke{" "}
-              <span className="font-bold" style={{ color: "var(--text-primary)" }}>{email}</span>
+              Akun Anda dengan email{" "}
+              <span className="font-bold" style={{ color: "var(--text-primary)" }}>{email}</span>{" "}
+              sudah aktif dan siap digunakan.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed opacity-60" style={{ color: "var(--text-secondary)" }}>
-              Silakan cek kotak masuk (dan folder spam) untuk memverifikasi email Anda sebelum masuk.
+              Anda sekarang sudah masuk. Selamat berbelanja di WALI.
             </p>
           </div>
 
-          {/* Resend */}
-          <div
-            className="rounded-2xl border p-5 backdrop-blur-2xl"
-            style={{
-              background: "var(--bg-card)",
-              borderColor: "var(--border-color)",
-            }}
-          >
-            <p className="text-[13px] font-medium" style={{ color: "var(--text-secondary)" }}>
-              Belum menerima email?
-            </p>
-            <button
-              onClick={resendVerification}
-              className="mt-3 w-full rounded-xl border py-3 text-[14px] font-bold transition-all duration-200 hover:opacity-80"
+          {phonePendingNote && (
+            <div
+              className="rounded-2xl border p-5 text-left backdrop-blur-2xl"
               style={{
-                borderColor: "var(--border-color)",
-                background: "rgba(255,255,255,0.04)",
-                color: "var(--text-primary)",
+                background: "color-mix(in srgb, var(--accent-color) 6%, transparent)",
+                borderColor: "color-mix(in srgb, var(--accent-color) 25%, transparent)",
               }}
             >
-              Kirim Ulang Email Verifikasi
-            </button>
-          </div>
+              <p className="text-[13px] font-medium leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                Nomor HP yang Anda masukkan sudah digunakan akun lain, jadi kami belum
+                menyimpannya. Silakan lengkapi nomor HP Anda di halaman{" "}
+                <Link href="/account" className="font-bold underline" style={{ color: "var(--accent-color)" }}>
+                  Akun
+                </Link>.
+              </p>
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-6 text-[13px]">
-            <Link href="/login" className="font-bold transition-colors hover:opacity-80" style={{ color: "var(--accent-color)" }}>
-              Masuk
+            <Link href="/account" className="font-bold transition-colors hover:opacity-80" style={{ color: "var(--accent-color)" }}>
+              Ke Akun Saya
             </Link>
             <span className="opacity-30">·</span>
             <Link href="/" className="font-medium transition-colors hover:opacity-70" style={{ color: "var(--text-secondary)" }}>

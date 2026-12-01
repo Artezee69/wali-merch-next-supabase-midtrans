@@ -310,92 +310,55 @@ function RegisterForm({
 
     try {
       const { supabasePublic } = await import("@/lib/supabasePublic");
+      const { uploadProfileImage } = await import("@/lib/profile-image");
 
-      // Sign up via Supabase Auth
-      const { data: authData, error: authError } = await supabasePublic.auth.signUp({
-        email,
-        password,
-        options: {
-          data: {
-            full_name: fullName,
-            phone,
-            address,
-            birth_date: birthDate || null,
-            gender: gender || null,
-          },
-        },
-      });
-
-      if (authError) {
-        if (authError.message.toLowerCase().includes("already registered")) {
-          setError("Email ini sudah terdaftar.");
-        } else if (authError.message.toLowerCase().includes("weird") || authError.message.toLowerCase().includes("suspicious")) {
-          setError("Terdeteksi aktivitas mencurigakan. Coba beberapa saat lagi atau gunakan perangkat lain.");
-        } else if (authError.message.toLowerCase().includes("rate limit")) {
-          setError("Terlalu banyak percobaan. Tunggu beberapa saat sebelum mencoba lagi.");
-        } else {
-          setError(authError.message);
-        }
-        setLoading(false);
-        return;
-      }
-
-      if (!authData.user) {
-        setError("Gagal membuat akun. Coba lagi.");
-        setLoading(false);
-        return;
-      }
-
-      // Upload profile image if provided
-      let imageUrl: string | null = null;
-      if (profileImage && authData.user.id) {
-        const ext = profileImage.name.split(".").pop() || "jpg";
-        const fileName = `${authData.user.id}/avatar.${ext}`;
-        const { error: uploadError } = await supabasePublic.storage
-          .from("avatars")
-          .upload(fileName, profileImage, { upsert: true });
-
-        if (!uploadError) {
-          const { data: urlData } = supabasePublic.storage
-            .from("avatars")
-            .getPublicUrl(fileName);
-          imageUrl = urlData?.publicUrl || null;
-        }
-        // Don't block signup if upload fails silently
-      }
-
-      // Create profile row
-      const { error: profileError } = await supabasePublic
-        .from("profiles")
-        .insert({
-          user_id: authData.user.id,
-          email,
+      // Buat akun via server route (service role, tanpa email verifikasi →
+      // rate limit email Supabase tidak akan pernah kena).
+      const res = await fetch("/api/auth/signup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
           full_name: fullName,
           phone,
+          email,
+          password,
           address,
           birth_date: birthDate || null,
           gender: gender || null,
-          avatar_url: imageUrl,
-        })
-        .select()
-        .single();
+          privacy_accepted: true,
+        }),
+      });
 
-      if (profileError) {
-        setError("Gagal membuat profil. Silakan coba lagi.");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body.error || "Gagal mendaftar. Silakan coba lagi.");
         setLoading(false);
         return;
       }
 
-      // Sign in immediately after signup
+      const userId: string | undefined = body.userId;
+
+      // Login otomatis setelah akun dibuat.
       const { error: signInError } = await supabasePublic.auth.signInWithPassword({
         email,
         password,
       });
-
       if (signInError) {
         setError("Pendaftaran berhasil, tapi gagal masuk otomatis. Silakan login.");
         setLoading(false);
         return;
+      }
+
+      // Upload foto profil (best-effort — profil sudah dibuat oleh trigger).
+      if (profileImage && userId) {
+        const uploaded = await uploadProfileImage(userId, profileImage);
+        if (uploaded.success && uploaded.url) {
+          const { error: updErr } = await supabasePublic
+            .from("profiles")
+            .update({ profile_image_url: uploaded.url })
+            .eq("id", userId);
+          if (updErr) console.warn("[LoginModal] avatar save failed:", updErr.message);
+        }
       }
 
       onLoginSuccess();

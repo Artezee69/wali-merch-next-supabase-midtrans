@@ -4,20 +4,7 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import { supabasePublic } from "@/lib/supabasePublic";
 import type { User, Session } from "@supabase/supabase-js";
 import type { Profile } from "@/lib/types";
-import { upsertProfile, getProfile } from "@/lib/profile";
-import { uploadProfileImage } from "@/lib/profile-image";
-
-type SignUpInput = {
-  email: string;
-  password: string;
-  full_name: string;
-  phone: string;
-  address: string;
-  birth_date?: string | null;
-  gender?: "male" | "female" | "other" | null;
-  privacy_accepted?: boolean;
-  avatar?: File | null;
-};
+import { getProfile } from "@/lib/profile";
 
 type AuthContextValue = {
   session: Session | null;
@@ -26,7 +13,6 @@ type AuthContextValue = {
   loading: boolean;
   profileLoading: boolean;
   signIn: (email: string, password: string) => Promise<Error | null>;
-  signUp: (data: SignUpInput) => Promise<{ success: boolean; error?: string }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   updateProfile: (data: Partial<Profile>) => Promise<{ success: boolean; error?: string }>;
@@ -161,88 +147,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const signUp = useCallback(
-    async (data: SignUpInput): Promise<{ success: boolean; error?: string }> => {
-      try {
-        // Build metadata payload — sent to Supabase Auth so it is also
-        // available via raw_user_meta_data for backfill / server-side reads.
-        const metadata: Record<string, unknown> = {
-          full_name: data.full_name,
-          phone: data.phone,
-          address: data.address,
-        };
-        if (data.birth_date) metadata.birth_date = data.birth_date;
-        if (data.gender) metadata.gender = data.gender;
-        if (data.privacy_accepted !== undefined) {
-          metadata.privacy_accepted = data.privacy_accepted;
-        }
-
-        // Create auth user first
-        const { data: authData, error: authError } =
-          await supabasePublic.auth.signUp({
-            email: data.email,
-            password: data.password,
-            options: { data: metadata },
-          });
-
-        if (authError) {
-          // Map Supabase errors to user-friendly messages
-          if (authError.message.includes("already registered")) {
-            return { success: false, error: "Email ini sudah terdaftar." };
-          }
-          if (authError.message.includes("stronger password")) {
-            return { success: false, error: "Kata sandi terlalu lemah. Gunakan minimal 8 karakter dengan angka dan huruf." };
-          }
-          return { success: false, error: authError.message || "Gagal mendaftar." };
-        }
-
-        // Create / upsert profile row.
-        if (authData.user) {
-          // Upload avatar first (needs user id) so we can store the storage
-          // path (not a browser blob URL) in profile_image_url.
-          let profileImagePath: string | null = null;
-          if (data.avatar) {
-            const uploaded = await uploadProfileImage(authData.user.id, data.avatar);
-            if (uploaded.success && uploaded.url) {
-              profileImagePath = uploaded.url;
-            } else if (uploaded.error) {
-              // Non-fatal: keep going but surface the issue.
-              console.warn("[AuthProvider] avatar upload failed:", uploaded.error);
-            }
-          }
-
-          // The DB trigger (handle_new_user) creates the profile row from
-          // raw_user_meta_data when the auth user is inserted. RLS blocks
-          // an anon client from inserting here while the user is awaiting
-          // email verification (auth.uid() is null), so we treat the
-          // trigger as source of truth and only attempt an upsert if the
-          // user is already signed in (e.g. dev with confirm-email off).
-          if (authData.session) {
-            const upsertResult = await upsertProfile(authData.user.id, {
-              full_name: data.full_name,
-              phone: data.phone,
-              email: data.email,
-              address: data.address,
-              birth_date: data.birth_date ?? null,
-              gender: data.gender ?? null,
-              profile_image_url: profileImagePath,
-              is_email_verified: Boolean(authData.user.email_confirmed_at),
-            });
-
-            if (!upsertResult.success) {
-              console.warn("[AuthProvider] profile upsert failed:", upsertResult.error);
-            }
-          }
-        }
-
-        return { success: true };
-      } catch (err: any) {
-        return { success: false, error: err.message || "Gagal mendaftar." };
-      }
-    },
-    []
-  );
-
   const signOut = useCallback(async () => {
     await supabasePublic.auth.signOut();
     setProfile(null);
@@ -286,7 +190,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         profileLoading,
         signIn,
-        signUp,
         signOut,
         refreshProfile,
         updateProfile: updateProfileData,
